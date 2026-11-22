@@ -3,6 +3,7 @@
 #ifdef USE_ESP32
 
 #include <algorithm>
+#include <cmath>
 
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -22,6 +23,9 @@ static const uint32_t KEEP_ALIVE_INTERVAL_MS = 2000;
 static const uint8_t CMD_WRITE = 0x33;
 static const uint8_t CMD_READ = 0xAA;
 static const uint8_t ATTR_POWER = 0x01;
+static const uint8_t ATTR_BRIGHTNESS = 0x04;
+static const uint8_t ATTR_COLOR = 0x05;
+static const uint8_t COLOR_MODE_MANUAL = 0x0D;
 
 void GoveeBleLight::setup() {
   this->set_interval("keep_alive", KEEP_ALIVE_INTERVAL_MS, [this]() {
@@ -36,18 +40,55 @@ void GoveeBleLight::dump_config() {
 
 light::LightTraits GoveeBleLight::get_traits() {
   light::LightTraits traits;
-  traits.set_supported_color_modes({light::ColorMode::ON_OFF});
+  traits.set_supported_color_modes({light::ColorMode::RGB, light::ColorMode::COLOR_TEMPERATURE});
+  traits.set_min_mireds(this->cold_white_temperature_);
+  traits.set_max_mireds(this->warm_white_temperature_);
   return traits;
 }
 
 void GoveeBleLight::write_state(light::LightState *state) {
-  bool on;
-  state->current_values_as_binary(&on);
+  const LampState target = to_lamp_state_(state->current_values);
   if (!this->ready_()) {
-    ESP_LOGW(TAG, "[%s] Not connected, cannot switch %s", this->parent()->address_str(), on ? "on" : "off");
+    ESP_LOGW(TAG, "[%s] Not connected, cannot switch %s", this->parent()->address_str(), target.on ? "on" : "off");
     return;
   }
-  this->send_(make_frame_({CMD_WRITE, ATTR_POWER, static_cast<uint8_t>(on)}));
+  // Sent back to back, power, brightness and color all take effect, and the
+  // light comes on at once at the new brightness and color. Over Matter it
+  // comes on at the old values first.
+  const bool turning_on = target.on && !(this->sent_.has_value() && this->sent_->on);
+  if (turning_on)
+    this->send_(make_frame_({CMD_WRITE, ATTR_POWER, 1}));
+  if (target.on) {
+    if (turning_on || target.brightness != this->sent_->brightness)
+      this->send_(make_frame_({CMD_WRITE, ATTR_BRIGHTNESS, target.brightness}));
+    if (turning_on || !target.same_color(*this->sent_)) {
+      if (target.rgb) {
+        this->send_(make_frame_({CMD_WRITE, ATTR_COLOR, COLOR_MODE_MANUAL, target.red, target.green, target.blue}));
+      } else {
+        this->send_(make_frame_({CMD_WRITE, ATTR_COLOR, COLOR_MODE_MANUAL, 0, 0, 0,
+                                 static_cast<uint8_t>(target.kelvin >> 8), static_cast<uint8_t>(target.kelvin)}));
+      }
+    }
+    this->sent_ = target;
+  } else if (!this->sent_.has_value() || this->sent_->on) {
+    this->send_(make_frame_({CMD_WRITE, ATTR_POWER, 0}));
+    LampState off = this->sent_.value_or(target);
+    off.on = false;
+    this->sent_ = off;
+  }
+}
+
+GoveeBleLight::LampState GoveeBleLight::to_lamp_state_(const light::LightColorValues &values) {
+  LampState lamp;
+  lamp.on = values.is_on();
+  // A dimmed light that is on never becomes 0 %.
+  lamp.brightness = static_cast<uint8_t>(std::clamp(std::lround(values.get_brightness() * 100.0f), 1L, 100L));
+  lamp.rgb = values.get_color_mode() == light::ColorMode::RGB;
+  lamp.red = static_cast<uint8_t>(std::lround(values.get_red() * 255.0f));
+  lamp.green = static_cast<uint8_t>(std::lround(values.get_green() * 255.0f));
+  lamp.blue = static_cast<uint8_t>(std::lround(values.get_blue() * 255.0f));
+  lamp.kelvin = static_cast<uint16_t>(std::lround(values.get_color_temperature_kelvin()));
+  return lamp;
 }
 
 void GoveeBleLight::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -79,6 +120,7 @@ void GoveeBleLight::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
         break;
       }
       this->node_state = espbt::ClientState::ESTABLISHED;
+      this->sent_.reset();
       ESP_LOGI(TAG, "[%s] Ready", this->parent()->address_str());
       break;
     }
