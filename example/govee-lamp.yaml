@@ -1,0 +1,48 @@
+# One Govee light held by this ESP, with diagnostics for its connection.
+# Include it with the vars lamp_id, mac and name.
+
+globals:
+  - id: ${lamp_id}_connections
+    type: uint32_t
+    initial_value: "0"
+
+ble_client:
+  - mac_address: ${mac}
+    id: ${lamp_id}_ble
+    on_connect:
+      - lambda: id(${lamp_id}_connections) += 1;
+      - binary_sensor.template.publish:
+          id: ${lamp_id}_connected
+          state: true
+    on_disconnect:
+      - binary_sensor.template.publish:
+          id: ${lamp_id}_connected
+          state: false
+
+light:
+  - platform: govee_ble_light
+    ble_client_id: ${lamp_id}_ble
+    name: ${name}
+
+binary_sensor:
+  - platform: template
+    id: ${lamp_id}_connected
+    name: ${name} connected
+    device_class: connectivity
+    entity_category: diagnostic
+
+sensor:
+  - platform: template
+    name: ${name} connections
+    icon: mdi:bluetooth-connect
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: return id(${lamp_id}_connections);
+  - platform: ble_client
+    type: rssi
+    ble_client_id: ${lamp_id}_ble
+    name: ${name} signal
+    entity_category: diagnostic
+    update_interval: 60s
