@@ -47,6 +47,34 @@ light:
 with a package that adds diagnostics for each connection: whether the light is
 connected, how often it connected, and its signal strength.
 
+### On an ESP that does more
+
+When the ESP has a job of its own, such as controlling another device, its lights
+show in Home Assistant as entities of that device, in its room and with its name
+in front. An ESPHome [sub-device](https://esphome.io/components/esphome/#sub-devices)
+per light gives each one a device of its own, with its own room and name:
+
+```yaml
+esphome:
+  areas:
+    - id: living_room
+      name: Living Room
+  devices:
+    - id: light_1_device
+      name: Living Room Light 1
+      area_id: living_room
+      relation: via
+
+light:
+  - platform: govee_ble_light
+    ble_client_id: govee_1
+    device_id: light_1_device
+    # Named like its device.
+    name: None
+```
+
+The diagnostic entities can take the same `device_id`.
+
 ### Finding the address
 
 Each light needs its Bluetooth address. A Bluetooth scanner app shows it, as
